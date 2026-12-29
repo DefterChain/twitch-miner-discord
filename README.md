@@ -89,6 +89,7 @@ Only the person who uses a command can see the reply.
 | `/streamer remove` | Stop watching a streamer |
 | `/streamer list` | Show the list by priority, who is live and the points |
 | `/watching` | Show the streams being watched right now, and the drop that Twitch is counting |
+| `/focus set`, `/focus off` | While that streamer is live, watch only them, for example to get their drops. Then go back to the list |
 | `/stats` | Show the points earned today, in the last 7 days and in total for each streamer |
 | `/notifications` | Turn the notifications on or off: streamers going live or offline, claimed drops and chat mentions |
 | `/pause`, `/resume` | Stop for a while without logging out, then start again |
@@ -108,6 +109,8 @@ Twitch counts two streams at a time for channel points. When more streamers are 
 1. **Watch streaks:** a new stream may be watched first for about 7 minutes to get the bonus
 2. **Drops:** streams with drops still to claim
 3. **The list,** from the top
+
+With `/focus set`, that streamer comes before everything else: while they're live, the bot watches only them.
 
 The bot checks this all the time, so a streamer at the top of the list takes the place of a lower one when they go live.
 

@@ -60,7 +60,7 @@ def watching(miner):
             session["required"],
             channels.get(session["channel_id"]),
         )
-    return {"live": len(live), "streams": result, "counting": counting}
+    return {"live": len(live), "streams": result, "counting": counting, "focus": miner.twitch.focus}
 
 
 class Bridge:
@@ -94,6 +94,7 @@ class Bridge:
         commands = {
             "add": miner.add_streamer,
             "remove": miner.remove_streamer,
+            "focus": miner.set_focus,
             "watching": lambda: watching(miner),
             "list": lambda: [
                 (s.username, s.is_online, s.channel_points)

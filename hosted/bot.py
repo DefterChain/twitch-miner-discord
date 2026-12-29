@@ -50,6 +50,7 @@ Your notifications will be posted here, without pings, and you can use all the c
 `/streamer remove` - Stop watching a streamer
 `/streamer list` - Your streamers, who is live and your points
 `/watching` - The streams being watched right now
+`/focus set` - Watch only one streamer while they're live, for example for a drop. `/focus off` to stop
 `/stats` - Points earned today, in 7 days and in total
 `/notifications` - Turn the messages in this channel on or off
 `/pause` and `/resume` - Stop for a while, then start again
@@ -546,11 +547,13 @@ class HostedBot(discord.Client):
             )
             return None
         try:
-            if name == "add":
+            # A focus on a new streamer also adds it to the list
+            if name == "add" or (name == "focus" and args[0] is not None):
                 streamers = await self.manager.call(interaction.user.id, "list")
                 # With 'top' it may be only a move
                 if streamers is not None and len(streamers) >= self.config.max_streamers and not (
-                    args[1] and args[0].strip().lower() in [s[0] for s in streamers]
+                    (name == "focus" or args[1])
+                    and args[0].strip().lower().rstrip("/").split("/")[-1] in [s[0] for s in streamers]
                 ):
                     await interaction.followup.send(
                         f"Your list is full ({self.config.max_streamers} streamers). Remove one first.",
@@ -583,8 +586,10 @@ class HostedBot(discord.Client):
 
     @staticmethod
     def format_watching(data) -> str:
+        focus = data["focus"]
+        waiting_focus = f"\n:dart: Focus on `{focus}`: waiting for them to go live." if focus else ""
         if not data["live"]:
-            return "None of your streamers are live right now."
+            return "None of your streamers are live right now." + waiting_focus
         if not data["streams"]:
             return (
                 "Your streamers are live, but Twitch isn't counting any stream yet. "
@@ -614,6 +619,10 @@ class HostedBot(discord.Client):
         waiting = data["live"] - len(data["streams"])
         if waiting > 0:
             message += f"\n\n{waiting} more live on your list. Twitch only counts 2 streams at a time."
+        if focus in [stream["name"] for stream in data["streams"]]:
+            message += f"\n\n:dart: Focus on `{focus}`: the others wait until they go offline."
+        else:
+            message += waiting_focus
         return message
 
     # === PAUSE === #
@@ -879,7 +888,7 @@ class HostedBot(discord.Client):
                 await interaction.followup.send(message, ephemeral=True)
 
         @remove.autocomplete("name")
-        async def remove_autocomplete(interaction: discord.Interaction, current: str):
+        async def list_autocomplete(interaction: discord.Interaction, current: str):
             try:
                 streamers = await bot.manager.call(interaction.user.id, "list")
             except NotReady:
@@ -901,3 +910,23 @@ class HostedBot(discord.Client):
                     )
 
         self.tree.add_command(group, guild=self.home)
+
+        focus = app_commands.Group(
+            name="focus", description="Watch only one streamer while they're live, for example for a drop"
+        )
+
+        @focus.command(name="set", description="Watch only this streamer while they're live")
+        @app_commands.describe(name="Twitch username or channel link")
+        @app_commands.autocomplete(name=list_autocomplete)
+        async def focus_set(interaction: discord.Interaction, name: str):
+            message = await bot.call(interaction, "focus", name)
+            if message is not None:
+                await interaction.followup.send(message, ephemeral=True)
+
+        @focus.command(name="off", description="Go back to your normal list")
+        async def focus_off(interaction: discord.Interaction):
+            message = await bot.call(interaction, "focus", None)
+            if message is not None:
+                await interaction.followup.send(message, ephemeral=True)
+
+        self.tree.add_command(focus, guild=self.home)

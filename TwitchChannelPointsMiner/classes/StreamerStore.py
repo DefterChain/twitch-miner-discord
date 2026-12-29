@@ -11,15 +11,17 @@ class StreamerStore(object):
     top:     streamers to place before the ones in run.py, highest priority first
     bottom:  streamers to place after the ones in run.py
     removed: streamers of run.py (or followers) that must be skipped
+    focus:   while it's live only this streamer is watched, None if not used
     """
 
-    __slots__ = ["path", "top", "bottom", "removed"]
+    __slots__ = ["path", "top", "bottom", "removed", "focus"]
 
     def __init__(self, path: str):
         self.path = path
         self.top = []
         self.bottom = []
         self.removed = []
+        self.focus = None
         self.__load()
 
     def __load(self):
@@ -30,6 +32,7 @@ class StreamerStore(object):
                 data = json.load(f)
             for key in ["top", "bottom", "removed"]:
                 setattr(self, key, [str(name).lower() for name in data.get(key, [])])
+            self.focus = data.get("focus") or None
         except (OSError, ValueError, AttributeError, TypeError) as e:
             self.top, self.bottom, self.removed = [], [], []
             logger.error(f"Can't read {self.path}, ignoring it: {e}")
@@ -43,7 +46,12 @@ class StreamerStore(object):
         temp_path = f"{self.path}.temp"
         with open(temp_path, "w", encoding="utf-8") as f:
             json.dump(
-                {"top": self.top, "bottom": self.bottom, "removed": self.removed},
+                {
+                    "top": self.top,
+                    "bottom": self.bottom,
+                    "removed": self.removed,
+                    "focus": self.focus,
+                },
                 f,
                 indent=4,
             )
@@ -71,4 +79,10 @@ class StreamerStore(object):
         self.__forget(username)
         if configured is True:
             self.removed.append(username)
+        if self.focus == username:
+            self.focus = None
+        self.__save()
+
+    def set_focus(self, username):
+        self.focus = username
         self.__save()

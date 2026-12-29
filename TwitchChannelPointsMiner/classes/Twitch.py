@@ -63,6 +63,7 @@ class Twitch(object):
         "claim_failures",
         "drop_session",
         "drop_report_at",
+        "focus",
         "device_id",
         # "integrity",
         # "integrity_expire",
@@ -88,6 +89,8 @@ class Twitch(object):
         # What Twitch is counting now: drop_id, minutes, required, channel_id
         self.drop_session = None
         self.drop_report_at = 0
+        # While this streamer is live, it's the only one to watch
+        self.focus = None
         # self.integrity = None
         # self.integrity_expire = 0
         self.client_session = token_hex(16)
@@ -642,6 +645,13 @@ class Twitch(object):
                         streamers_watching.update(streamers_with_multiplier[:remaining_watch_amount()])
 
                 streamers_watching = list(streamers_watching)[:max_watch_amount]
+                focused = [
+                    index
+                    for index in streamers_index
+                    if streamers[index].username == self.focus
+                ]
+                if focused:
+                    streamers_watching = focused
 
                 drop_streams = self.__get_drop_streams(streamers, streamers_watching)
                 watched_names = {streamers[i].username for i in drop_streams}

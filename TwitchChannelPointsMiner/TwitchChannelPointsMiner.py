@@ -279,6 +279,7 @@ class TwitchChannelPointsMiner:
                     )
                 )
                 streamers_name = self.streamer_store.apply(streamers_name)
+                self.twitch.focus = self.streamer_store.focus
 
             logger.info(
                 f"Loading data for {len(streamers_name)} streamers. Please wait...",
@@ -545,6 +546,8 @@ class TwitchChannelPointsMiner:
             if streamer is None:
                 return "That streamer is not on the list."
 
+            if self.twitch.focus == username:
+                self.twitch.focus = None
             streamer.remove()
             self.ws_pool.unsubmit(streamer)
             logger.info(
@@ -555,6 +558,39 @@ class TwitchChannelPointsMiner:
                 username,
                 username in self.configured_streamers,
             )
+
+    def set_focus(self, name: str) -> str:
+        """While this streamer is live, watch only this one. None to stop"""
+        if name is None:
+            if self.twitch.focus is None:
+                return "You have no focus set."
+            username, self.twitch.focus = self.twitch.focus, None
+            return (
+                f"Focus on `{username}` is off, back to your normal list."
+                + self.__save_change(self.streamer_store.set_focus, None)
+            )
+
+        username = self.__parse_username(name)
+        added = ""
+        if username not in [s.username for s in self.active_streamers()]:
+            added = self.add_streamer(name) + " "
+        streamer = next(
+            (s for s in self.active_streamers() if s.username == username), None
+        )
+        if streamer is None:
+            return added.strip()  # The reason why it can't be added
+
+        self.twitch.focus = username
+        now = (
+            "They're live, so I'm watching only them now."
+            if streamer.is_online
+            else "They're offline, so I'm using your normal list until they go live."
+        )
+        return (
+            f"{added}Focus on `{username}`: while they're live I watch only them. {now} "
+            "Use `/focus off` to stop."
+            + self.__save_change(self.streamer_store.set_focus, username)
+        )
 
     @staticmethod
     def __save_change(function, *args) -> str:
@@ -663,4 +699,4 @@ class TwitchChannelPointsMiner:
                 logger.info(
                     f"{streamer_gain}\n{streamer_history}",
                     extra={"emoji": ":moneybag:"},
-                )
+                )
