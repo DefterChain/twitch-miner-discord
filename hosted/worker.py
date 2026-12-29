@@ -113,7 +113,7 @@ def record_points(streamer_class, path):
     streamer_class.update_history = update_and_record
 
 
-def main(conn, folder, login, twitch_id, token, claim_drops):
+def main(conn, folder, login, twitch_id, token):
     os.makedirs(folder, exist_ok=True)
     os.chdir(folder)
 
@@ -138,7 +138,7 @@ def main(conn, folder, login, twitch_id, token, claim_drops):
         streamer_settings=StreamerSettings(
             make_predictions=False,  # Never bet the points of the users
             follow_raid=True,
-            claim_drops=claim_drops,
+            claim_drops=True,
             claim_moments=True,
             watch_streak=True,
             community_goals=False,

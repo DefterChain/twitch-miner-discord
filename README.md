@@ -90,7 +90,6 @@ Only the person who uses a command can see the reply.
 | `/streamer list` | Show the list by priority, who is live and the points |
 | `/watching` | Show the streams being watched right now, with the drop progress |
 | `/stats` | Show the points earned today, in the last 7 days and in total for each streamer |
-| `/drops` | Turn claiming drops on or off. On by default |
 | `/notifications` | Turn the notifications on or off: streamers going live or offline, claimed drops and chat mentions |
 | `/pause`, `/resume` | Stop for a while without logging out, then start again |
 | `/logout` | Stop, remove the bot's access to Twitch, and delete the data and the private channel |
@@ -107,12 +106,12 @@ These are only for the host, who is the owner of the bot in the developer portal
 Twitch counts two streams at a time for channel points. When more streamers are live, the bot chooses in this order:
 
 1. **Watch streaks:** a new stream may be watched first for about 7 minutes to get the bonus
-2. **Drops:** streams with drops still to claim, if `/drops` is on
+2. **Drops:** streams with drops still to claim
 3. **The list,** from the top
 
 The bot checks this all the time, so a streamer at the top of the list takes the place of a lower one when they go live.
 
-- **Drops** move forward on one stream at a time, which is a limit of Twitch. The game account must be linked in the Twitch settings, under **Connections**, and the bot only watches the streamers on the list: it doesn't look for others.
+- **Drops** are always claimed, and they move forward on one stream at a time, which is a limit of Twitch: the bot uses the first stream with drops by priority. The game account must be linked in the Twitch settings, under **Connections**, and the bot only watches the streamers on the list: it doesn't look for others. If a drop can't be claimed, the person gets a notification.
 - **Predictions:** the bot never bets points.
 - **Chat:** the account joins the chat of the live streamers on the list, but never writes.
 

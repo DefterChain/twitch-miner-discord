@@ -25,7 +25,6 @@ with tempfile.TemporaryDirectory() as folder:
     store.set_flag(1, "paused", True)
     store.set_channel(1, 1360000000000000000)
     user = store.get(1)
-    assert user.drops, user
     assert (user.login, user.token, user.paused) == ("second", "token", True), user
     assert user.channel == 1360000000000000000 and store.owner_of("11") == 1
     store.delete(1)

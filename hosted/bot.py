@@ -51,10 +51,11 @@ Your notifications will be posted here, without pings, and you can use all the c
 `/streamer list` - Your streamers, who is live and your points
 `/watching` - The streams being watched right now
 `/stats` - Points earned today, in 7 days and in total
-`/drops` - Turn claiming Twitch drops on or off (on by default). Link your game account in your Twitch settings, under Connections
 `/notifications` - Turn the messages in this channel on or off
 `/pause` and `/resume` - Stop for a while, then start again
-`/logout` - Disconnect, delete your data and this channel"""
+`/logout` - Disconnect, delete your data and this channel
+
+**Twitch drops** are claimed for you. Link your game account in your Twitch settings, under Connections, and add streamers who have drops enabled."""
 CHANNEL_NOT_DELETED = (
     "I couldn't delete <#{}>: an admin has to delete it. "
     "To fix it, turn on Manage Channels for my role in Server Settings > Roles."
@@ -762,31 +763,6 @@ class HostedBot(discord.Client):
             else:
                 bot.store.set_flag(interaction.user.id, "notifications", enabled)
                 message = f"Notifications are {'on' if enabled else 'off'}."
-            await interaction.followup.send(message, ephemeral=True)
-
-        @self.tree.command(
-            name="drops", description="Claim Twitch drops from the streamers on your list (on by default)", guild=self.home
-        )
-        async def drops(interaction: discord.Interaction, enabled: bool):
-            await interaction.response.defer(ephemeral=True, thinking=True)
-            user = bot.store.get(interaction.user.id)
-            if user is None:
-                message = not_connected()
-            elif user.drops == enabled:
-                message = f"Drops are already {'on' if enabled else 'off'}."
-            else:
-                bot.store.set_flag(user.discord_id, "drops", enabled)
-                # The setting is read when the miner starts
-                message = f"Drops are {'on' if enabled else 'off'}."
-                if user.discord_id in bot.manager.miners:
-                    bot.manager.start(bot.store.get(user.discord_id))
-                    message += " Your miner is restarting, it takes about a minute."
-                if enabled:
-                    message += (
-                        "\n- Link your game account in your Twitch settings, under Connections."
-                        "\n- Add streamers who have drops enabled: I only watch the ones on your list."
-                        "\n- Streams with drops to claim now come before the order of your list."
-                    )
             await interaction.followup.send(message, ephemeral=True)
 
         @self.tree.command(

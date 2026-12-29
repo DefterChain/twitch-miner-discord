@@ -35,6 +35,7 @@ from TwitchChannelPointsMiner.classes.Settings import (
     Priority,
     Settings,
 )
+from TwitchChannelPointsMiner.classes.StreamSegments import StreamSegments
 from TwitchChannelPointsMiner.classes.TwitchLogin import TwitchLogin
 from TwitchChannelPointsMiner.constants import (
     CLIENT_ID,
@@ -58,6 +59,8 @@ class Twitch(object):
         "user_agent",
         "twitch_login",
         "running",
+        "segments",
+        "claim_failures",
         "device_id",
         # "integrity",
         # "integrity_expire",
@@ -78,6 +81,8 @@ class Twitch(object):
             CLIENT_ID, self.device_id, username, self.user_agent, password=password
         )
         self.running = True
+        self.segments = StreamSegments(self.__get_playback_token, user_agent)
+        self.claim_failures = set()
         # self.integrity = None
         # self.integrity_expire = 0
         self.client_session = token_hex(16)
@@ -378,6 +383,101 @@ class Twitch(object):
             logger.error(f"Error with update_client_version: {e}")
             return self.client_version
 
+    def __get_playback_token(self, login):
+        """The signature and the value to read the playlist of a stream, or None"""
+        json_data = copy.deepcopy(GQLOperations.PlaybackAccessToken)
+        json_data["variables"] = {
+            "login": login,
+            "isLive": True,
+            "isVod": False,
+            "vodID": "",
+            "playerType": "site",
+            "platform": "web",
+        }
+        try:
+            response = self.post_gql_request(json_data)
+            token = response["data"]["streamPlaybackAccessToken"]
+            if token["signature"] and token["value"]:
+                return token["signature"], token["value"]
+            logger.error(f"Missing playback token for {login}")
+        except (KeyError, TypeError, ValueError) as e:
+            logger.error(f"Can't get the playback token of {login}: {type(e).__name__}")
+        return None
+
+    def __watch_last_segment(self, streamer):
+        """Request the newest segment of a stream, enough for the channel points"""
+        token = self.__get_playback_token(streamer.username)
+        if token is None:
+            return False
+        signature, value = token
+
+        # Construct the URL for the broadcast qualities
+        RequestBroadcastQualitiesURL = f"https://usher.ttvnw.net/api/channel/hls/{streamer.username}.m3u8?sig={signature}&token={value}"
+
+        # Get list of video qualities
+        responseBroadcastQualities = requests.get(
+            RequestBroadcastQualitiesURL,
+            headers={"User-Agent": self.user_agent},
+            timeout=20,
+        )  # timeout=60
+        logger.debug(
+            f"Send RequestBroadcastQualitiesURL request for {streamer} - Status code: {responseBroadcastQualities.status_code}"
+        )
+        if responseBroadcastQualities.status_code != 200:
+            return False
+        BroadcastQualities = responseBroadcastQualities.text
+
+        # Just takes the last line, which should be the URL for the lowest quality
+        BroadcastLowestQualityURL = BroadcastQualities.split(
+            "\n")[-1]
+        if not validators.url(BroadcastLowestQualityURL):
+            return False
+
+        # Get list of video URLs
+        responseStreamURLList = requests.get(
+            BroadcastLowestQualityURL,
+            headers={"User-Agent": self.user_agent},
+            timeout=20,
+        )  # timeout=60
+        logger.debug(
+            f"Send BroadcastLowestQualityURL request for {streamer} - Status code: {responseStreamURLList.status_code}"
+        )
+        if responseStreamURLList.status_code != 200:
+            return False
+        StreamURLList = responseStreamURLList.text
+
+        # Just takes the last line, which should be the URL for the lowest quality
+        StreamLowestQualityURL = StreamURLList.split("\n")[-2]
+        if not validators.url(StreamLowestQualityURL):
+            return False
+
+        # Perform a HEAD request to simulate watching the stream
+        responseStreamLowestQualityURL = requests.head(
+            StreamLowestQualityURL,
+            headers={"User-Agent": self.user_agent},
+            timeout=20,
+        )  # timeout=60
+        logger.debug(
+            f"Send StreamLowestQualityURL request for {streamer} - Status code: {responseStreamLowestQualityURL.status_code}"
+        )
+        if responseStreamLowestQualityURL.status_code != 200:
+            return False
+        return True
+
+    @staticmethod
+    def __get_drop_stream(streamers, streamers_watching):
+        """Twitch counts the drops on one stream at a time: the first by priority"""
+        with_drops = [
+            index for index in streamers_watching if streamers[index].drops_condition()
+        ]
+        # The campaigns with drops still to claim, if they are known
+        to_claim = [i for i in with_drops if streamers[i].stream.campaigns != []]
+        return min(
+            to_claim or with_drops,
+            key=lambda i: (streamers[i].order, i),
+            default=None,
+        )
+
     def send_minute_watched_events(self, streamers, priority, chunk_size=3):
         while self.running:
             try:
@@ -488,109 +588,21 @@ class Twitch(object):
 
                 streamers_watching = list(streamers_watching)[:max_watch_amount]
 
+                drop_stream = self.__get_drop_stream(streamers, streamers_watching)
                 for index in streamers_watching:
                     # next_iteration = time.time() + 60 / len(streamers_watching)
                     next_iteration = time.time() + 20 / len(streamers_watching)
 
                     try:
-                        ####################################
-                        # Start of fix for 2024/5 API Change
-                        # Create the JSON data for the GraphQL request
-                        json_data = copy.deepcopy(
-                            GQLOperations.PlaybackAccessToken)
-                        json_data["variables"] = {
-                            "login": streamers[index].username,
-                            "isLive": True,
-                            "isVod": False,
-                            "vodID": "",
-                            "playerType": "site",
-                            # "playerType": "picture-by-picture",
-                            "platform": "web"
-                        }
-
-                        # Get signature and value using the post_gql_request method
-                        try:
-                            responsePlaybackAccessToken = self.post_gql_request(
-                                json_data)
-                            logger.debug(
-                                f"Sent PlaybackAccessToken request for {streamers[index]}")
-
-                            if 'data' not in responsePlaybackAccessToken:
-                                logger.error(
-                                    f"Invalid response from Twitch: {responsePlaybackAccessToken}")
-                                continue
-
-                            streamPlaybackAccessToken = responsePlaybackAccessToken["data"].get(
-                                'streamPlaybackAccessToken', {})
-                            signature = streamPlaybackAccessToken.get(
-                                "signature")
-                            value = streamPlaybackAccessToken.get("value")
-
-                            if not signature or not value:
-                                logger.error(
-                                    f"Missing signature or value in Twitch response: {responsePlaybackAccessToken}")
-                                continue
-
-                        except Exception as e:
-                            logger.error(
-                                f"Error fetching PlaybackAccessToken for {streamers[index]}: {str(e)}")
+                        streamer = streamers[index]
+                        if not (
+                            index == drop_stream
+                            and self.segments.watch(
+                                streamer.username, streamer.stream.broadcast_id
+                            )
+                        ) and not self.__watch_last_segment(streamer):
                             continue
 
-                        # encoded_value = quote(json.dumps(value))
-
-                        # Construct the URL for the broadcast qualities
-                        RequestBroadcastQualitiesURL = f"https://usher.ttvnw.net/api/channel/hls/{streamers[index].username}.m3u8?sig={signature}&token={value}"
-
-                        # Get list of video qualities
-                        responseBroadcastQualities = requests.get(
-                            RequestBroadcastQualitiesURL,
-                            headers={"User-Agent": self.user_agent},
-                            timeout=20,
-                        )  # timeout=60
-                        logger.debug(
-                            f"Send RequestBroadcastQualitiesURL request for {streamers[index]} - Status code: {responseBroadcastQualities.status_code}"
-                        )
-                        if responseBroadcastQualities.status_code != 200:
-                            continue
-                        BroadcastQualities = responseBroadcastQualities.text
-
-                        # Just takes the last line, which should be the URL for the lowest quality
-                        BroadcastLowestQualityURL = BroadcastQualities.split(
-                            "\n")[-1]
-                        if not validators.url(BroadcastLowestQualityURL):
-                            continue
-
-                        # Get list of video URLs
-                        responseStreamURLList = requests.get(
-                            BroadcastLowestQualityURL,
-                            headers={"User-Agent": self.user_agent},
-                            timeout=20,
-                        )  # timeout=60
-                        logger.debug(
-                            f"Send BroadcastLowestQualityURL request for {streamers[index]} - Status code: {responseStreamURLList.status_code}"
-                        )
-                        if responseStreamURLList.status_code != 200:
-                            continue
-                        StreamURLList = responseStreamURLList.text
-
-                        # Just takes the last line, which should be the URL for the lowest quality
-                        StreamLowestQualityURL = StreamURLList.split("\n")[-2]
-                        if not validators.url(StreamLowestQualityURL):
-                            continue
-
-                        # Perform a HEAD request to simulate watching the stream
-                        responseStreamLowestQualityURL = requests.head(
-                            StreamLowestQualityURL,
-                            headers={"User-Agent": self.user_agent},
-                            timeout=20,
-                        )  # timeout=60
-                        logger.debug(
-                            f"Send StreamLowestQualityURL request for {streamers[index]} - Status code: {responseStreamLowestQualityURL.status_code}"
-                        )
-                        if responseStreamLowestQualityURL.status_code != 200:
-                            continue
-                        # End of fix for 2024/5 API Change
-                        ##################################
                         response = requests.post(
                             streamers[index].stream.spade_url,
                             data=streamers[index].stream.encode_payload(),
@@ -665,10 +677,11 @@ class Twitch(object):
                     except requests.exceptions.Timeout as e:
                         logger.error(
                             f"Error while trying to send minute watched: {e}")
-
-                    self.__chuncked_sleep(
-                        next_iteration - time.time(), chunk_size=chunk_size
-                    )
+                    finally:
+                        # Also after an error, don't flood Twitch with requests
+                        self.__chuncked_sleep(
+                            next_iteration - time.time(), chunk_size=chunk_size
+                        )
 
                 if streamers_watching == []:
                     # self.__chuncked_sleep(60, chunk_size=chunk_size)
@@ -836,8 +849,17 @@ class Twitch(object):
                     for item in response["data"]["channel"]["viewerDropCampaigns"]
                 ]
             )
-        except (ValueError, KeyError):
+        except (ValueError, KeyError, TypeError):
+            self.__report_errors("the drops of a channel", response)
             return []
+
+    @staticmethod
+    def __report_errors(what, response):
+        errors = response.get("errors") if isinstance(response, dict) else None
+        if errors:
+            logger.warning(
+                f"Twitch refused to list {what}: {[e.get('message') for e in errors if isinstance(e, dict)]}"
+            )
 
     def __get_inventory(self):
         response = self.post_gql_request(GQLOperations.Inventory)
@@ -850,12 +872,10 @@ class Twitch(object):
 
     def __get_drops_dashboard(self, status=None):
         response = self.post_gql_request(GQLOperations.ViewerDropsDashboard)
-        campaigns = (
-            response.get("data", {})
-            .get("currentUser", {})
-            .get("dropCampaigns", [])
-            or []
-        )
+        user = (response.get("data") or {}).get("currentUser") or {}
+        campaigns = user.get("dropCampaigns") or []
+        if campaigns == []:
+            self.__report_errors("the drop campaigns", response)
 
         if status is not None:
             campaigns = (
@@ -882,9 +902,8 @@ class Twitch(object):
                 logger.debug("Unexpected campaigns response format, skipping chunk")
                 continue
             for r in response:
-                drop_campaign = (
-                    r.get("data", {}).get("user", {}).get("dropCampaign", None)
-                )
+                user = (r.get("data") or {}).get("user") or {}
+                drop_campaign = user.get("dropCampaign")
                 if drop_campaign is not None:
                     result.append(drop_campaign)
         return result
@@ -914,10 +933,23 @@ class Twitch(object):
         return campaigns
 
     def claim_drop(self, drop):
-        logger.info(
-            f"Claim {drop}", extra={"emoji": ":package:", "event": Events.DROP_CLAIM}
-        )
+        claimed = self.__send_claim(drop)
+        if claimed is True:
+            logger.info(
+                f"Claimed {drop}",
+                extra={"emoji": ":package:", "event": Events.DROP_CLAIM},
+            )
+        elif drop.drop_instance_id not in self.claim_failures:
+            # It's retried, tell it only once
+            self.claim_failures.add(drop.drop_instance_id)
+            logger.info(
+                f"I couldn't claim {drop}. Check that your game account is linked on Twitch, "
+                "or claim it on https://www.twitch.tv/drops/inventory",
+                extra={"emoji": ":warning:", "event": Events.DROP_CLAIM},
+            )
+        return claimed
 
+    def __send_claim(self, drop):
         json_data = copy.deepcopy(GQLOperations.DropsPage_ClaimDropRewards)
         json_data["variables"] = {
             "input": {"dropInstanceID": drop.drop_instance_id}}
@@ -938,7 +970,7 @@ class Twitch(object):
                 return True
             else:
                 return False
-        except (ValueError, KeyError):
+        except (ValueError, KeyError, TypeError):
             return False
 
     def claim_all_drops_from_inventory(self):
@@ -946,9 +978,14 @@ class Twitch(object):
         if inventory not in [None, {}]:
             if inventory["dropCampaignsInProgress"] not in [None, {}]:
                 for campaign in inventory["dropCampaignsInProgress"]:
-                    for drop_dict in campaign["timeBasedDrops"]:
-                        drop = Drop(drop_dict)
-                        drop.update(drop_dict["self"])
+                    for drop_dict in campaign.get("timeBasedDrops") or []:
+                        try:
+                            drop = Drop(drop_dict)
+                            drop.update(drop_dict["self"])
+                        except (KeyError, TypeError, ValueError) as e:
+                            # A drop of an unknown type can't block the others
+                            logger.debug(f"Unknown drop {drop_dict}: {e}")
+                            continue
                         if drop.is_claimable is True:
                             drop.is_claimed = self.claim_drop(drop)
                             time.sleep(random.uniform(5, 10))
@@ -975,15 +1012,31 @@ class Twitch(object):
 
                     # Get full details from current ACTIVE campaigns
                     # Use dashboard so we can explore new drops not currently active in our Inventory
-                    campaigns_details = self.__get_campaigns_details(
-                        self.__get_drops_dashboard(status="ACTIVE")
-                    )
+                    active_campaigns = self.__get_drops_dashboard(status="ACTIVE")
+                    if active_campaigns == []:
+                        # Twitch doesn't always give the list: use the campaigns of the
+                        # live streamers, and try again in 5 minutes instead of 15
+                        campaigns_update -= 600
+                        active_campaigns = [
+                            {"id": campaign_id}
+                            for campaign_id in {
+                                campaign_id
+                                for streamer in streamers
+                                if streamer.drops_condition() is True
+                                for campaign_id in streamer.stream.campaigns_ids
+                            }
+                        ]
+                    campaigns_details = self.__get_campaigns_details(active_campaigns)
                     campaigns = []
 
                     # Going to clear array and structure. Remove all the timeBasedDrops expired or not started yet
                     for index in range(0, len(campaigns_details)):
                         if campaigns_details[index] is not None:
-                            campaign = Campaign(campaigns_details[index])
+                            try:
+                                campaign = Campaign(campaigns_details[index])
+                            except (KeyError, TypeError, ValueError) as e:
+                                logger.debug(f"Unknown campaign: {type(e).__name__} {e}")
+                                continue
                             if campaign.dt_match is True:
                                 # Remove all the drops already claimed or with dt not matching
                                 campaign.clear_drops()

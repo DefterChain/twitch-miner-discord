@@ -32,7 +32,7 @@ class Miner:
         self.process = context.Process(
             target=worker.main,
             args=(
-                child, str(folder), user.login, user.twitch_id, user.token, user.drops
+                child, str(folder), user.login, user.twitch_id, user.token
             ),
             daemon=True,
         )

@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 
 COLUMNS = (
-    "discord_id, twitch_id, login, token, notifications, drops, paused, "
+    "discord_id, twitch_id, login, token, notifications, paused, "
     "COALESCE((SELECT channel_id FROM channels c WHERE c.discord_id = users.discord_id), 0)"
 )
 
@@ -23,7 +23,6 @@ class User:
     login: str
     token: str  # None if it can't be decrypted
     notifications: bool
-    drops: bool
     paused: bool
     channel: int  # Private channel, 0 if there isn't one
 
@@ -46,13 +45,12 @@ class UserStore:
             "discord_id INTEGER PRIMARY KEY, twitch_id TEXT UNIQUE NOT NULL, "
             "login TEXT NOT NULL, token BLOB NOT NULL, "
             "notifications INTEGER NOT NULL DEFAULT 0, "
-            "drops INTEGER NOT NULL DEFAULT 0, "
             "paused INTEGER NOT NULL DEFAULT 0, "
             "channel INTEGER NOT NULL DEFAULT 0)"
         )
         # Databases created by the previous versions
         columns = [row[1] for row in self.db.execute("PRAGMA table_info(users)")]
-        for column in ("drops", "paused", "channel"):
+        for column in ("paused", "channel"):
             if column not in columns:
                 self.db.execute(
                     f"ALTER TABLE users ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
@@ -74,7 +72,7 @@ class UserStore:
             token = self.fernet.decrypt(row[3]).decode()
         except InvalidToken:
             token = None
-        return User(row[0], row[1], row[2], token, *map(bool, row[4:7]), row[7])
+        return User(row[0], row[1], row[2], token, *map(bool, row[4:6]), row[6])
 
     def __query(self, sql, *args):
         with self.lock, self.db:
@@ -95,15 +93,14 @@ class UserStore:
 
     def save(self, discord_id, twitch_id, login, token):
         self.__query(
-            # Drops are on for the new accounts, a new login keeps the choice of the user
-            "INSERT INTO users (discord_id, twitch_id, login, token, drops) VALUES (?, ?, ?, ?, 1) "
+            "INSERT INTO users (discord_id, twitch_id, login, token) VALUES (?, ?, ?, ?) "
             "ON CONFLICT (discord_id) DO UPDATE SET twitch_id = excluded.twitch_id, "
             "login = excluded.login, token = excluded.token",
             discord_id, twitch_id, login, self.fernet.encrypt(token.encode()),
         )
 
     def set_flag(self, discord_id, flag, enabled):
-        if flag not in ("notifications", "drops", "paused"):
+        if flag not in ("notifications", "paused"):
             raise ValueError(flag)
         self.__query(
             f"UPDATE users SET {flag} = ? WHERE discord_id = ?",
