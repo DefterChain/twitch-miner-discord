@@ -602,6 +602,15 @@ class HostedBot(discord.Client):
             if stream["drop"]:
                 drop, current, required = stream["drop"]
                 message += f"\nNext drop: {discord.utils.escape_markdown(drop[:100])} ({current}/{required} min)"
+        if data["counting"]:
+            drop, minutes, required, channel = data["counting"]
+            message += f"\n\n:gift: Twitch is counting a drop: {minutes}/{required} min"
+            if drop:
+                message += f" for {discord.utils.escape_markdown(drop[:100])}"
+            if channel:
+                message += f", on `{channel}`"
+        else:
+            message += "\n\n:gift: Twitch isn't counting any drop right now."
         waiting = data["live"] - len(data["streams"])
         if waiting > 0:
             message += f"\n\n{waiting} more live on your list. Twitch only counts 2 streams at a time."

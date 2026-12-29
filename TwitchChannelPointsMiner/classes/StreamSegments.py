@@ -22,7 +22,7 @@ class StreamSegments(object):
     headers are requested, the video is not downloaded.
     """
 
-    __slots__ = ["get_token", "session", "stream_id", "playlist", "seen"]
+    __slots__ = ["get_token", "session", "stream_id", "playlist", "seen", "accepted"]
 
     def __init__(self, get_token, user_agent):
         self.get_token = get_token  # login -> (signature, value) or None
@@ -31,6 +31,7 @@ class StreamSegments(object):
         self.stream_id = None
         self.playlist = None
         self.seen = OrderedDict()
+        self.accepted = 0  # Since the stream is watched
 
     @staticmethod
     def parse(text, base_url) -> list:
@@ -99,5 +100,6 @@ class StreamSegments(object):
         except requests.exceptions.RequestException as e:
             logger.debug(f"Error while requesting the segments of {login}: {e}")
             self.playlist = None
+        self.accepted += accepted
         logger.debug(f"Requested {accepted} new segments of {login}")
         return accepted > 0

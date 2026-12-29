@@ -161,6 +161,30 @@ class GQLOperations:
             }
         },
     }
+    DropChannelCampaignsProgress = {
+        "operationName": "DropChannelCampaignsProgress",
+        "extensions": {
+            "persistedQuery": {
+                "version": 1,
+                "sha256Hash": "3d9ce923899cbab5d7a8481da4e9918b1982a987bac68ac4347b5cf925a1d523",
+            }
+        },
+    }
+    DropCurrentSessionContext = {
+        "operationName": "DropCurrentSessionContext",
+        "extensions": {
+            "persistedQuery": {
+                "version": 1,
+                "sha256Hash": "4d06b702d25d652afb9ef835d2a550031f1cf762b193523a92166f40ea3d142b",
+            }
+        },
+    }
+    # Used when Twitch retires a hash. From zarmstrong/Twitch-Channel-Points-Miner-v3 (GPL-3.0)
+    query_texts = {
+        "Inventory": "query Inventory { currentUser { inventory { dropCampaignsInProgress { id name status startAt endAt allow { channels { id } } game { id name displayName } timeBasedDrops { id name requiredMinutesWatched startAt endAt benefitEdges { benefit { id name } } self { dropInstanceID isClaimed currentMinutesWatched hasPreconditionsMet } } } } } }",
+        "ViewerDropsDashboard": "query ViewerDropsDashboard { currentUser { dropCampaigns { id name status startAt endAt game { id name displayName } } } }",
+        "DropsHighlightService_AvailableDrops": "query DropsHighlightService_AvailableDrops($channelID: ID!) { channel(id: $channelID) { id viewerDropCampaigns { id name } } }",
+    }
     DropsHighlightService_AvailableDrops = {
         "operationName": "DropsHighlightService_AvailableDrops",
         "extensions": {

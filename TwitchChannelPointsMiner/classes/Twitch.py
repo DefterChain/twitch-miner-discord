@@ -61,6 +61,8 @@ class Twitch(object):
         "running",
         "segments",
         "claim_failures",
+        "drop_session",
+        "drop_report_at",
         "device_id",
         # "integrity",
         # "integrity_expire",
@@ -81,8 +83,11 @@ class Twitch(object):
             CLIENT_ID, self.device_id, username, self.user_agent, password=password
         )
         self.running = True
-        self.segments = StreamSegments(self.__get_playback_token, user_agent)
+        self.segments = {}  # A StreamSegments for each watched stream
         self.claim_failures = set()
+        # What Twitch is counting now: drop_id, minutes, required, channel_id
+        self.drop_session = None
+        self.drop_report_at = 0
         # self.integrity = None
         # self.integrity_expire = 0
         self.client_session = token_hex(16)
@@ -465,20 +470,70 @@ class Twitch(object):
         return True
 
     @staticmethod
-    def __get_drop_stream(streamers, streamers_watching):
-        """Twitch counts the drops on one stream at a time: the first by priority"""
-        with_drops = [
-            index for index in streamers_watching if streamers[index].drops_condition()
+    def __get_drop_streams(streamers, streamers_watching):
+        """The streams to watch in full, needed for the drops.
+
+        Twitch counts the drops on one stream at a time. If the drops to claim are
+        known use only that stream, the first by priority. Twitch doesn't always
+        list the drops of a channel: in that case watch all of them in full.
+        """
+        candidates = [
+            index
+            for index in streamers_watching
+            if streamers[index].settings.claim_drops is True
         ]
-        # The campaigns with drops still to claim, if they are known
-        to_claim = [i for i in with_drops if streamers[i].stream.campaigns != []]
-        return min(
-            to_claim or with_drops,
-            key=lambda i: (streamers[i].order, i),
-            default=None,
+        to_claim = [i for i in candidates if streamers[i].stream.campaigns != []]
+        if to_claim:
+            return {min(to_claim, key=lambda i: (streamers[i].order, i))}
+        return set(candidates)
+
+    def __watch_all_segments(self, streamer):
+        if streamer.username not in self.segments:
+            self.segments[streamer.username] = StreamSegments(
+                self.__get_playback_token, self.user_agent
+            )
+        return self.segments[streamer.username].watch(
+            streamer.username, streamer.stream.broadcast_id
         )
 
+    def __check_drop_session(self, streamers):
+        """Ask Twitch which drop is counting: the only proof that it works"""
+        session = None
+        for streamer in streamers:
+            response = self.__drops_request(
+                GQLOperations.DropCurrentSessionContext,
+                {"channelID": str(streamer.channel_id), "channelLogin": ""},
+            )
+            try:
+                data = response["data"]["currentUser"]["dropCurrentSession"]
+                if data is not None:
+                    session = {
+                        "drop_id": data.get("dropID"),
+                        "minutes": data.get("currentMinutesWatched") or 0,
+                        "required": data.get("requiredMinutesWatched") or 0,
+                        "channel_id": str((data.get("channel") or {}).get("id") or ""),
+                    }
+                    break
+            except (KeyError, TypeError, AttributeError):
+                self.__report_errors("the current drop", response)
+        self.drop_session = session
+
+        if time.time() - self.drop_report_at >= 600:
+            self.drop_report_at = time.time()
+            watched = ", ".join(
+                f"{s.username} ({self.segments[s.username].accepted if s.username in self.segments else 0} segments, "
+                f"{len(s.stream.campaigns_ids)} campaigns, {len(s.stream.campaigns)} to claim)"
+                for s in streamers
+            )
+            counted = (
+                f"{session['minutes']}/{session['required']} min"
+                if session is not None
+                else "nothing"
+            )
+            logger.info(f"Drops check: watching {watched}. Twitch is counting: {counted}")
+
     def send_minute_watched_events(self, streamers, priority, chunk_size=3):
+        last_drop_check = time.time()
         while self.running:
             try:
                 streamers_index = [
@@ -588,7 +643,10 @@ class Twitch(object):
 
                 streamers_watching = list(streamers_watching)[:max_watch_amount]
 
-                drop_stream = self.__get_drop_stream(streamers, streamers_watching)
+                drop_streams = self.__get_drop_streams(streamers, streamers_watching)
+                watched_names = {streamers[i].username for i in drop_streams}
+                for name in [n for n in self.segments if n not in watched_names]:
+                    del self.segments[name]
                 for index in streamers_watching:
                     # next_iteration = time.time() + 60 / len(streamers_watching)
                     next_iteration = time.time() + 20 / len(streamers_watching)
@@ -596,10 +654,8 @@ class Twitch(object):
                     try:
                         streamer = streamers[index]
                         if not (
-                            index == drop_stream
-                            and self.segments.watch(
-                                streamer.username, streamer.stream.broadcast_id
-                            )
+                            index in drop_streams
+                            and self.__watch_all_segments(streamer)
                         ) and not self.__watch_last_segment(streamer):
                             continue
 
@@ -682,6 +738,14 @@ class Twitch(object):
                         self.__chuncked_sleep(
                             next_iteration - time.time(), chunk_size=chunk_size
                         )
+
+                if drop_streams and time.time() - last_drop_check >= 60:
+                    last_drop_check = time.time()
+                    self.__check_drop_session(
+                        [streamers[index] for index in sorted(drop_streams)]
+                    )
+                elif not drop_streams:
+                    self.drop_session = None
 
                 if streamers_watching == []:
                     # self.__chuncked_sleep(60, chunk_size=chunk_size)
@@ -835,21 +899,43 @@ class Twitch(object):
         self.post_gql_request(json_data)
 
     # === CAMPAIGNS / DROPS / INVENTORY === #
-    def __get_campaign_ids_from_streamer(self, streamer):
-        json_data = copy.deepcopy(
-            GQLOperations.DropsHighlightService_AvailableDrops)
-        json_data["variables"] = {"channelID": streamer.channel_id}
+    def __drops_request(self, operation, variables=None):
+        """A request with its hash or, if Twitch retired the hash, with its text"""
+        json_data = copy.deepcopy(operation)
+        if variables is not None:
+            json_data["variables"] = variables
         response = self.post_gql_request(json_data)
-        try:
-            return (
-                []
-                if response["data"]["channel"]["viewerDropCampaigns"] is None
-                else [
-                    item["id"]
-                    for item in response["data"]["channel"]["viewerDropCampaigns"]
-                ]
+        errors = response.get("errors") if isinstance(response, dict) else None
+        text = GQLOperations.query_texts.get(operation["operationName"])
+        if text is not None and "PersistedQueryNotFound" in str(errors):
+            response = self.post_gql_request(
+                {
+                    "operationName": operation["operationName"],
+                    "variables": json_data.get("variables", {}),
+                    "query": text,
+                }
             )
-        except (ValueError, KeyError, TypeError):
+        return response
+
+    def __get_campaign_ids_from_streamer(self, streamer):
+        variables = {"channelID": str(streamer.channel_id)}
+        response = self.__drops_request(
+            GQLOperations.DropChannelCampaignsProgress, variables
+        )
+        try:
+            campaigns = response["data"]["channelDropCampaignsProgress"]
+            if campaigns is not None:
+                return [campaign["id"] for campaign in campaigns]
+        except (KeyError, TypeError):
+            pass  # Use the other list
+
+        response = self.__drops_request(
+            GQLOperations.DropsHighlightService_AvailableDrops, variables
+        )
+        try:
+            campaigns = response["data"]["channel"]["viewerDropCampaigns"] or []
+            return [campaign["id"] for campaign in campaigns]
+        except (KeyError, TypeError):
             self.__report_errors("the drops of a channel", response)
             return []
 
@@ -862,7 +948,7 @@ class Twitch(object):
             )
 
     def __get_inventory(self):
-        response = self.post_gql_request(GQLOperations.Inventory)
+        response = self.__drops_request(GQLOperations.Inventory)
         try:
             return (
                 response["data"]["currentUser"]["inventory"] if response != {} else {}
@@ -871,7 +957,7 @@ class Twitch(object):
             return {}
 
     def __get_drops_dashboard(self, status=None):
-        response = self.post_gql_request(GQLOperations.ViewerDropsDashboard)
+        response = self.__drops_request(GQLOperations.ViewerDropsDashboard)
         user = (response.get("data") or {}).get("currentUser") or {}
         campaigns = user.get("dropCampaigns") or []
         if campaigns == []:
@@ -906,6 +992,20 @@ class Twitch(object):
                 drop_campaign = user.get("dropCampaign")
                 if drop_campaign is not None:
                     result.append(drop_campaign)
+        return result
+
+    def __load_campaigns(self, campaigns):
+        """The details of the active campaigns with drops still to claim"""
+        result = []
+        for details in self.__get_campaigns_details(campaigns):
+            try:
+                campaign = Campaign(details)
+            except (KeyError, TypeError, ValueError) as e:
+                logger.debug(f"Unknown campaign: {type(e).__name__} {e}")
+                continue
+            campaign.clear_drops()
+            if campaign.dt_match is True and campaign.drops != []:
+                result.append(campaign)
         return result
 
     def __sync_campaigns(self, campaigns):
@@ -993,6 +1093,7 @@ class Twitch(object):
     def sync_campaigns(self, streamers, chunk_size=3):
         campaigns_update = 0
         campaigns = []
+        known_ids = set()
         while self.running:
             try:
                 # Get update from dashboard each 60minutes
@@ -1014,36 +1115,24 @@ class Twitch(object):
                     # Use dashboard so we can explore new drops not currently active in our Inventory
                     active_campaigns = self.__get_drops_dashboard(status="ACTIVE")
                     if active_campaigns == []:
-                        # Twitch doesn't always give the list: use the campaigns of the
-                        # live streamers, and try again in 5 minutes instead of 15
+                        # Twitch doesn't always give the list, try again in 5
+                        # minutes instead of 15
                         campaigns_update -= 600
-                        active_campaigns = [
-                            {"id": campaign_id}
-                            for campaign_id in {
-                                campaign_id
-                                for streamer in streamers
-                                if streamer.drops_condition() is True
-                                for campaign_id in streamer.stream.campaigns_ids
-                            }
-                        ]
-                    campaigns_details = self.__get_campaigns_details(active_campaigns)
-                    campaigns = []
+                    known_ids = {campaign["id"] for campaign in active_campaigns}
+                    campaigns = self.__load_campaigns(active_campaigns)
 
-                    # Going to clear array and structure. Remove all the timeBasedDrops expired or not started yet
-                    for index in range(0, len(campaigns_details)):
-                        if campaigns_details[index] is not None:
-                            try:
-                                campaign = Campaign(campaigns_details[index])
-                            except (KeyError, TypeError, ValueError) as e:
-                                logger.debug(f"Unknown campaign: {type(e).__name__} {e}")
-                                continue
-                            if campaign.dt_match is True:
-                                # Remove all the drops already claimed or with dt not matching
-                                campaign.clear_drops()
-                                if campaign.drops != []:
-                                    campaigns.append(campaign)
-                        else:
-                            continue
+                # The campaigns of the live streamers that are not in the list
+                missing_ids = {
+                    campaign_id
+                    for streamer in streamers
+                    if streamer.drops_condition() is True
+                    for campaign_id in streamer.stream.campaigns_ids
+                } - known_ids
+                if missing_ids:
+                    known_ids |= missing_ids
+                    campaigns += self.__load_campaigns(
+                        [{"id": campaign_id} for campaign_id in missing_ids]
+                    )
 
                 # Divide et impera :)
                 campaigns = self.__sync_campaigns(campaigns)

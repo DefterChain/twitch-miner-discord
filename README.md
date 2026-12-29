@@ -88,7 +88,7 @@ Only the person who uses a command can see the reply.
 | `/streamer add` | Add a streamer. With `position: top` they go first, also if they are already on the list |
 | `/streamer remove` | Stop watching a streamer |
 | `/streamer list` | Show the list by priority, who is live and the points |
-| `/watching` | Show the streams being watched right now, with the drop progress |
+| `/watching` | Show the streams being watched right now, and the drop that Twitch is counting |
 | `/stats` | Show the points earned today, in the last 7 days and in total for each streamer |
 | `/notifications` | Turn the notifications on or off: streamers going live or offline, claimed drops and chat mentions |
 | `/pause`, `/resume` | Stop for a while without logging out, then start again |

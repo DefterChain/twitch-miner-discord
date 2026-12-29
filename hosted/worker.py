@@ -44,7 +44,23 @@ def watching(miner):
                 else None,
             }
         )
-    return {"live": len(live), "streams": result}
+    session = miner.twitch.drop_session
+    counting = None
+    if session is not None:
+        names = {
+            drop.id: drop.name
+            for streamer in live
+            for campaign in streamer.stream.campaigns
+            for drop in campaign.drops
+        }
+        channels = {str(streamer.channel_id): streamer.username for streamer in live}
+        counting = (
+            names.get(session["drop_id"]),
+            session["minutes"],
+            session["required"],
+            channels.get(session["channel_id"]),
+        )
+    return {"live": len(live), "streams": result, "counting": counting}
 
 
 class Bridge:
