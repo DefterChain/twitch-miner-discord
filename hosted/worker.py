@@ -44,23 +44,23 @@ def watching(miner):
                 else None,
             }
         )
-    session = miner.twitch.drop_session
-    counting = None
-    if session is not None:
-        names = {
-            drop.id: drop.name
-            for streamer in live
-            for campaign in streamer.stream.campaigns
-            for drop in campaign.drops
-        }
-        channels = {str(streamer.channel_id): streamer.username for streamer in live}
-        counting = (
-            names.get(session["drop_id"]),
-            session["minutes"],
-            session["required"],
-            channels.get(session["channel_id"]),
-        )
-    return {"live": len(live), "streams": result, "counting": counting, "focus": miner.twitch.focus}
+    # Twitch tells only one drop, sometimes of a reward for any stream: it proves
+    # that the time is counting, the inventory tells for which drops
+    counting = {
+        "works": miner.twitch.drop_session is not None,
+        "drops": [
+            (drop["game"], drop["name"], drop["minutes"], drop["required"])
+            for drop in miner.twitch.list_drops()
+            if drop["going_up"] and not drop["claimed"]
+        ],
+    }
+    return {
+        "live": len(live),
+        "streams": result,
+        "counting": counting,
+        "focus": miner.twitch.focus,
+        "drop_stream": miner.twitch.drop_stream[0] if miner.twitch.drop_stream else None,
+    }
 
 
 class Bridge:
@@ -96,6 +96,7 @@ class Bridge:
             "remove": miner.remove_streamer,
             "focus": miner.set_focus,
             "watching": lambda: watching(miner),
+            "drops": lambda: {"drops": miner.twitch.get_drops()},
             "list": lambda: [
                 (s.username, s.is_online, s.channel_points)
                 for s in miner.active_streamers()
@@ -147,7 +148,7 @@ def main(conn, folder, login, twitch_id, token):
     bridge = Bridge(conn)
     miner = TwitchChannelPointsMiner(
         username=login,
-        priority=[Priority.STREAK, Priority.DROPS, Priority.ORDER],
+        priority=[Priority.DROPS, Priority.STREAK, Priority.ORDER],
         enable_analytics=False,
         logger_settings=LoggerSettings(
             save=False, less=True, console_username=True, emoji=True, discord=bridge

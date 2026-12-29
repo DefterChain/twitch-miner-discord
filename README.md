@@ -88,7 +88,8 @@ Only the person who uses a command can see the reply.
 | `/streamer add` | Add a streamer. With `position: top` they go first, also if they are already on the list |
 | `/streamer remove` | Stop watching a streamer |
 | `/streamer list` | Show the list by priority, who is live and the points |
-| `/watching` | Show the streams being watched right now, and the drop that Twitch is counting |
+| `/watching` | Show the streams being watched right now, and the drops going up |
+| `/drops` | Show the drops in progress with their minutes, and which ones are going up |
 | `/focus set`, `/focus off` | While that streamer is live, watch only them, for example to get their drops. Then go back to the list |
 | `/stats` | Show the points earned today, in the last 7 days and in total for each streamer |
 | `/notifications` | Turn the notifications on or off: streamers going live or offline, claimed drops and chat mentions |
@@ -106,8 +107,8 @@ These are only for the host, who is the owner of the bot in the developer portal
 ## What gets watched
 Twitch counts two streams at a time for channel points. When more streamers are live, the bot chooses in this order:
 
-1. **Watch streaks:** a new stream may be watched first for about 7 minutes to get the bonus
-2. **Drops:** streams with drops still to claim
+1. **Drops:** one stream with drops still to earn, the highest on the list. When its drops are claimed, or nothing goes up for 15 minutes, the next one takes its place
+2. **Watch streaks:** a new stream may be watched first for about 7 minutes to get the bonus
 3. **The list,** from the top
 
 With `/focus set`, that streamer comes before everything else: while they're live, the bot watches only them.

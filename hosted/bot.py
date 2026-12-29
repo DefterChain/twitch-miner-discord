@@ -51,6 +51,7 @@ Your notifications will be posted here, without pings, and you can use all the c
 `/streamer list` - Your streamers, who is live and your points
 `/watching` - The streams being watched right now
 `/focus set` - Watch only one streamer while they're live, for example for a drop. `/focus off` to stop
+`/drops` - Your drops in progress, and which ones are going up
 `/stats` - Points earned today, in 7 days and in total
 `/notifications` - Turn the messages in this channel on or off
 `/pause` and `/resume` - Stop for a while, then start again
@@ -604,16 +605,17 @@ class HostedBot(discord.Client):
             if stream["title"]:
                 message += f"\n{discord.utils.escape_markdown(stream['title'][:150])}"
             message += f"\n{stream['points']:,} points, watched for {stream['minutes']} min"
+            if name == data["drop_stream"]:
+                message += "\n:gift: Chosen for the drops"
             if stream["drop"]:
                 drop, current, required = stream["drop"]
                 message += f"\nNext drop: {discord.utils.escape_markdown(drop[:100])} ({current}/{required} min)"
-        if data["counting"]:
-            drop, minutes, required, channel = data["counting"]
-            message += f"\n\n:gift: Twitch is counting a drop: {minutes}/{required} min"
-            if drop:
-                message += f" for {discord.utils.escape_markdown(drop[:100])}"
-            if channel:
-                message += f", on `{channel}`"
+        if data["counting"]["drops"]:
+            message += "\n\n:gift: **Drops going up**"
+            for game, name, minutes, required in data["counting"]["drops"][:4]:
+                message += f"\n{discord.utils.escape_markdown(f'{game[:60]}: {name[:80]}')} ({minutes}/{required} min)"
+        elif data["counting"]["works"]:
+            message += "\n\n:gift: Twitch is counting your time for drops. Use `/drops` in a few minutes to see which ones."
         else:
             message += "\n\n:gift: Twitch isn't counting any drop right now."
         waiting = data["live"] - len(data["streams"])
@@ -624,6 +626,57 @@ class HostedBot(discord.Client):
         else:
             message += waiting_focus
         return message
+
+    @staticmethod
+    def format_drops(drops) -> str:
+        if drops is None:
+            return "Twitch didn't answer. Try again in a minute."
+        if not drops:
+            return (
+                "You have no drops in progress. They show up here after the first minutes "
+                "on a stream that has drops."
+            )
+
+        campaigns = {}
+        for drop in drops:
+            campaigns.setdefault((drop["game"], drop["campaign"]), []).append(drop)
+        # The ones going up first, the completed ones last
+        groups = sorted(
+            campaigns.items(),
+            key=lambda item: (
+                not any(d["going_up"] and not d["claimed"] for d in item[1]),
+                all(d["claimed"] for d in item[1]),
+                item[0],
+            ),
+        )
+        message = "**Your drops in progress**"
+        hidden = 0
+        for (game, campaign), items in groups:
+            title = discord.utils.escape_markdown(f"{game[:60]} - {campaign[:80]}")
+            block = f"\n\n**{title}**"
+            claimed = sum(d["claimed"] for d in items)
+            to_do = sorted((d for d in items if not d["claimed"]), key=lambda d: d["required"])
+            for drop in to_do[:6]:
+                name = discord.utils.escape_markdown(drop["name"][:80])
+                if drop["required"] and drop["minutes"] >= drop["required"]:
+                    line = f":gift: {name}: done, waiting to be claimed"
+                else:
+                    icon = ":arrow_up:" if drop["going_up"] else ":pause_button:"
+                    line = f"{icon} {name}: {drop['minutes']}/{drop['required']} min"
+                block += f"\n{line}"
+            if len(to_do) > 6:
+                block += f"\n...and {len(to_do) - 6} more"
+            if claimed:
+                block += f"\n:white_check_mark: {claimed} claimed"
+            if to_do and not items[0]["linked"]:
+                block += "\n:warning: Your game account isn't linked on Twitch: link it to get these."
+            if hidden or len(message) + len(block) > 1750:
+                hidden += 1
+            else:
+                message += block
+        if hidden:
+            message += f"\n\n...and {hidden} more campaigns."
+        return message + "\n\n:arrow_up: went up in the last 5 minutes. After a restart it takes a few minutes to tell."
 
     # === PAUSE === #
     def pause_user(self, discord_id) -> str:
@@ -790,6 +843,14 @@ class HostedBot(discord.Client):
             data = await bot.call(interaction, "watching")
             if data is not None:
                 await interaction.followup.send(bot.format_watching(data), ephemeral=True)
+
+        @self.tree.command(
+            name="drops", description="Show your drops in progress and which ones are going up", guild=self.home
+        )
+        async def drops(interaction: discord.Interaction):
+            data = await bot.call(interaction, "drops")
+            if data is not None:
+                await interaction.followup.send(bot.format_drops(data["drops"]), ephemeral=True)
 
         @self.tree.command(
             name="stats", description="Show the points you earned today, in 7 days and in total", guild=self.home
