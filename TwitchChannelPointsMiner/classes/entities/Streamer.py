@@ -90,6 +90,7 @@ class Streamer(object):
         "mutex",
         "order",
         "removed",
+        "temporary",
     ]
 
     def __init__(self, username, settings=None):
@@ -120,6 +121,8 @@ class Streamer(object):
         self.order = 0
         # Never delete a streamer from the list: the threads access it by index
         self.removed = False
+        # Found by the bot for the drops of a game: not in the list of the user
+        self.temporary = False
 
     def __repr__(self):
         return f"Streamer(username={self.username}, channel_id={self.channel_id}, channel_points={_millify(self.channel_points)})"
@@ -146,6 +149,9 @@ class Streamer(object):
             self.offline_at = time.time()
             self.is_online = False
 
+        if self.temporary is True:
+            return  # No chat and no notifications
+
         self.toggle_chat()
 
         logger.info(
@@ -164,6 +170,9 @@ class Streamer(object):
             self.online_at = time.time()
             self.is_online = True
             self.stream.init_watch_streak()
+
+        if self.temporary is True:
+            return  # No chat and no notifications
 
         self.toggle_chat()
 

@@ -19,6 +19,14 @@ WATCHING_SECONDS = 120
 def watching(miner):
     """The live streamers, and the streams that Twitch is counting right now"""
     live = [s for s in miner.active_streamers() if s.is_online]
+    # The ones found for the games, only if they are used
+    live += [
+        s
+        for s in miner.streamers
+        if s.temporary
+        and s.is_online
+        and time.time() - s.stream.last_watched <= WATCHING_SECONDS
+    ]
     result = []
     for streamer in live:
         stream = streamer.stream
@@ -34,6 +42,7 @@ def watching(miner):
                 "title": stream.title or "",
                 "game": (stream.game or {}).get("displayName") or "",
                 "points": streamer.channel_points,
+                "found": streamer.temporary,
                 "minutes": int(stream.minute_watched),
                 "drop": (
                     drops[0].name,
@@ -86,16 +95,25 @@ class Bridge:
 
     # Called by the miner when it's ready
     def start(self, miner):
+        from hosted.games import GameFinder
+
+        games = GameFinder(miner)
+        games.start()
         threading.Thread(
-            target=self.__listen, args=(miner,), daemon=True, name="Commands"
+            target=self.__listen, args=(miner, games), daemon=True, name="Commands"
         ).start()
 
-    def __listen(self, miner):
+    def __listen(self, miner, games):
         commands = {
             "add": miner.add_streamer,
             "remove": miner.remove_streamer,
             "focus": miner.set_focus,
-            "watching": lambda: watching(miner),
+            "watching": lambda: {**watching(miner), "games": games.list()},
+            "mode": games.set_mode,
+            "game_add": games.add,
+            "game_remove": games.remove,
+            "game_list": games.list,
+            "game_suggestions": games.suggestions,
             "drops": lambda: {"drops": miner.twitch.get_drops()},
             "list": lambda: [
                 (s.username, s.is_online, s.channel_points)

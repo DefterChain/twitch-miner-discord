@@ -170,6 +170,33 @@ class GQLOperations:
             }
         },
     }
+    # The live streams of a game. Two versions of the same page of Twitch
+    DirectoryPage_Game = {
+        "operationName": "DirectoryPage_Game",
+        "extensions": {
+            "persistedQuery": {
+                "version": 1,
+                "sha256Hash": "c7c9d5aad09155c4161d2382092dc44610367f3536aac39019ec2582ae5065f9",
+            }
+        },
+    }
+    DirectoryPage_Game_Filters = {
+        "operationName": "DirectoryPage_Game",
+        "extensions": {
+            "persistedQuery": {
+                "version": 1,
+                "sha256Hash": "86bcceb4e8b1a51256ff8eed8bd8aae4acacf80d737efe904f84f3aeadf8cafd",
+            }
+        },
+    }
+    GameById = {
+        "operationName": "GameById",
+        "query": "query GameById($id: ID!) { game(id: $id) { id name displayName slug } }",
+    }
+    GameByName = {
+        "operationName": "GameByName",
+        "query": "query GameByName($name: String!) { game(name: $name) { id name displayName slug } }",
+    }
     DropCurrentSessionContext = {
         "operationName": "DropCurrentSessionContext",
         "extensions": {

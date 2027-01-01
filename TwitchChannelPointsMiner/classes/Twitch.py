@@ -54,6 +54,8 @@ logger = logging.getLogger(__name__)
 # See __choose_drop_stream
 DROP_STALL_SECONDS = 15 * 60
 DROP_SKIP_SECONDS = 3 * 60 * 60
+# Some drops can be earned again and again: notify each one once a day
+CLAIM_NOTICE_SECONDS = 24 * 60 * 60
 JsonType = Dict[str, Any]
 
 
@@ -65,6 +67,8 @@ class Twitch(object):
         "running",
         "segments",
         "claim_failures",
+        "claimed_drops",
+        "claim_notices",
         "drop_session",
         "drop_report_at",
         "focus",
@@ -72,6 +76,10 @@ class Twitch(object):
         "drop_stream",
         "drop_stream_since",
         "drop_skips",
+        "game_ids",
+        "dashboard",
+        "campaigns",
+        "awarded",
         "device_id",
         # "integrity",
         # "integrity_expire",
@@ -94,6 +102,9 @@ class Twitch(object):
         self.running = True
         self.segments = {}  # A StreamSegments for each watched stream
         self.claim_failures = set()
+        # Twitch may list a claimed drop as not claimed: don't claim it again
+        self.claimed_drops = set()
+        self.claim_notices = {}  # The last notification for each drop
         # What Twitch is counting now: drop_id, minutes, required, channel_id
         self.drop_session = None
         self.drop_report_at = 0
@@ -106,6 +117,11 @@ class Twitch(object):
         self.drop_stream = None
         self.drop_stream_since = 0
         self.drop_skips = {}  # Streams without progress, and when it was noticed
+        # Games mode: the drops of only these games, by priority. None if it's off
+        self.game_ids = None
+        self.dashboard = None  # The active campaigns, None until Twitch lists them
+        self.campaigns = []  # The ones with drops still to claim
+        self.awarded = {}  # Benefit id: when it was received
         # self.integrity = None
         # self.integrity_expire = 0
         self.client_session = token_hex(16)
@@ -560,9 +576,85 @@ class Twitch(object):
             ):
                 continue
             drops_left = self.__drops_left(streamer)
-            if drops_left is not None:
-                choices.append((drops_left, streamer.order, index))
+            if self.game_ids is not None:
+                game_id = str(streamer.stream.game_id())
+                if game_id not in self.game_ids or not self.channel_allowed(
+                    game_id, streamer.channel_id
+                ):
+                    continue
+                # Twitch said that the drops are enabled, or that the game has them
+                rank = (
+                    self.game_ids.index(game_id),
+                    1 if drops_left is None else drops_left,
+                    streamer.temporary,
+                )
+            elif drops_left is not None and streamer.temporary is False:
+                rank = (drops_left,)
+            else:
+                continue
+            choices.append((rank, streamer.order, index))
         return min(choices)[2] if choices else None
+
+    # === GAMES MODE, see hosted/games.py === #
+    def gql(self, operation, variables):
+        return self.__drops_request(operation, variables)
+
+    def active_games(self) -> list:
+        """(id, name) of the games with an active campaign, if Twitch lists them"""
+        games = {}
+        for campaign in self.dashboard or []:
+            game = campaign.get("game") or {}
+            name = game.get("displayName") or game.get("name")
+            if game.get("id") and name:
+                games[str(game["id"])] = name
+        return list(games.items())
+
+    def __campaigns_to_earn(self, game_id) -> list:
+        return [
+            campaign
+            for campaign in self.campaigns
+            if str((campaign.game or {}).get("id")) == game_id
+            and any(
+                drop.minutes_required > drop.current_minutes_watched
+                for drop in campaign.drops
+            )
+        ]
+
+    def game_has_drops(self, game_id):
+        """True, False, or None if Twitch doesn't tell"""
+        if self.__campaigns_to_earn(game_id):
+            return True
+        progress = [
+            drop
+            for drop in self.drop_progress.values()
+            if drop["game_id"] == game_id and not drop["ended"]
+        ]
+        if any(
+            not drop["claimed"] and drop["minutes"] < drop["required"]
+            for drop in progress
+        ):
+            return True
+        # With the list of the campaigns the answer is sure
+        return False if self.dashboard else None
+
+    def channel_allowed(self, game_id, channel_id) -> bool:
+        """Some campaigns count only on the channels chosen by the game"""
+        campaigns = self.__campaigns_to_earn(game_id)
+        return not campaigns or any(
+            not campaign.channels
+            or str(channel_id) in [str(channel) for channel in campaign.channels]
+            for campaign in campaigns
+        )
+
+    def last_drop_progress(self, game_id):
+        return max(
+            [
+                drop["increased_at"]
+                for drop in self.drop_progress.values()
+                if drop["game_id"] == game_id
+            ],
+            default=0,
+        )
 
     def __set_drop_stream(self, streamer):
         stream = (streamer.username, streamer.stream.broadcast_id) if streamer else None
@@ -632,7 +724,9 @@ class Twitch(object):
                 streamers_index.sort(key=lambda i: streamers[i].order)
 
                 for index in streamers_index:
-                    if (streamers[index].stream.update_elapsed() / 60) > 10:
+                    # The temporary ones have no other notice when they go offline
+                    max_minutes = 2 if streamers[index].temporary is True else 10
+                    if (streamers[index].stream.update_elapsed() / 60) > max_minutes:
                         # Why this user It's currently online but the last updated was more than 10minutes ago?
                         # Please perform a manually update and check if the user it's online
                         self.check_streamer_online(streamers[index])
@@ -644,6 +738,10 @@ class Twitch(object):
                 max_watch_amount = 2
                 streamers_watching = set()
                 drop_choice = self.__choose_drop_stream(streamers, streamers_index)
+                # The other place is only for the list of the user
+                streamers_index = [
+                    i for i in streamers_index if streamers[i].temporary is False
+                ]
 
                 def remaining_watch_amount():
                     return max_watch_amount - len(streamers_watching)
@@ -739,6 +837,7 @@ class Twitch(object):
                         i
                         for i in streamers_watching
                         if streamers[i].settings.claim_drops is True
+                        and self.game_ids is None
                     }
                 watched_names = {streamers[i].username for i in drop_streams}
                 for name in [n for n in self.segments if n not in watched_names]:
@@ -1054,6 +1153,9 @@ class Twitch(object):
 
     def __track_progress(self, inventory):
         """Remember the minutes of each drop, and when they went up"""
+        for award in inventory.get("gameEventDrops") or []:
+            if award.get("id") and award.get("lastAwardedAt"):
+                self.awarded[award["id"]] = award["lastAwardedAt"]
         now = time.time()
         utc_now = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
         result = {}
@@ -1068,6 +1170,10 @@ class Twitch(object):
                     increased_at = previous["increased_at"] if previous else 0
                     if previous and minutes > previous["minutes"]:
                         increased_at = now
+                    claimed = (
+                        progress["isClaimed"] is True
+                        or progress.get("dropInstanceID") in self.claimed_drops
+                    )
                     result[drop["id"]] = {
                         "game": (campaign.get("game") or {}).get("name")
                         or (campaign.get("game") or {}).get("displayName")
@@ -1085,10 +1191,8 @@ class Twitch(object):
                         "name": drop["name"],
                         "minutes": minutes,
                         "required": drop["requiredMinutesWatched"] or 0,
-                        "claimed": progress["isClaimed"] is True,
-                        "to_claim": progress.get("dropInstanceID")
-                        if progress["isClaimed"] is not True
-                        else None,
+                        "claimed": claimed,
+                        "to_claim": None if claimed else progress.get("dropInstanceID"),
                         "linked": (campaign.get("self") or {}).get("isAccountConnected")
                         is not False,
                         "ended": (drop.get("endAt") or "9") < utc_now,
@@ -1150,12 +1254,25 @@ class Twitch(object):
                     result.append(drop_campaign)
         return result
 
+    def __received_drops(self, details) -> set:
+        """A completed campaign leaves the inventory: recognize its drops by the rewards"""
+        received = set()
+        for drop in details["timeBasedDrops"]:
+            benefits = [edge["benefit"].get("id") for edge in drop["benefitEdges"]]
+            if benefits and all(
+                self.awarded.get(benefit, "") >= drop["startAt"] for benefit in benefits
+            ):
+                received.add(drop["id"])
+        return received
+
     def __load_campaigns(self, campaigns):
         """The details of the active campaigns with drops still to claim"""
         result = []
         for details in self.__get_campaigns_details(campaigns):
             try:
                 campaign = Campaign(details)
+                received = self.__received_drops(details)
+                campaign.drops = [d for d in campaign.drops if d.id not in received]
             except (KeyError, TypeError, ValueError) as e:
                 logger.debug(f"Unknown campaign: {type(e).__name__} {e}")
                 continue
@@ -1189,12 +1306,22 @@ class Twitch(object):
         return campaigns
 
     def claim_drop(self, drop):
-        claimed = self.__send_claim(drop)
-        if claimed is True:
-            logger.info(
-                f"Claimed {drop}",
-                extra={"emoji": ":package:", "event": Events.DROP_CLAIM},
-            )
+        if drop.drop_instance_id in self.claimed_drops:
+            return True
+
+        status = self.__send_claim(drop)
+        claimed = status is not None
+        if claimed:
+            self.claimed_drops.add(drop.drop_instance_id)
+            extra = {"emoji": ":package:"}
+            now = time.time()
+            if (
+                status != "DROP_INSTANCE_ALREADY_CLAIMED"
+                and now - self.claim_notices.get(drop.id, 0) > CLAIM_NOTICE_SECONDS
+            ):
+                self.claim_notices[drop.id] = now
+                extra["event"] = Events.DROP_CLAIM
+            logger.info(f"Claimed {drop} - {status}", extra=extra)
         elif drop.drop_instance_id not in self.claim_failures:
             # It's retried, tell it only once
             self.claim_failures.add(drop.drop_instance_id)
@@ -1206,6 +1333,7 @@ class Twitch(object):
         return claimed
 
     def __send_claim(self, drop):
+        """The status given by Twitch if the drop is claimed, None if it can't be"""
         json_data = copy.deepcopy(GQLOperations.DropsPage_ClaimDropRewards)
         json_data["variables"] = {
             "input": {"dropInstanceID": drop.drop_instance_id}}
@@ -1216,18 +1344,18 @@ class Twitch(object):
             if ("claimDropRewards" in response["data"]) and (
                 response["data"]["claimDropRewards"] is None
             ):
-                return False
+                return None
             elif ("errors" in response["data"]) and (response["data"]["errors"] != []):
-                return False
+                return None
             elif ("claimDropRewards" in response["data"]) and (
                 response["data"]["claimDropRewards"]["status"]
                 in ["ELIGIBLE_FOR_ALL", "DROP_INSTANCE_ALREADY_CLAIMED"]
             ):
-                return True
+                return response["data"]["claimDropRewards"]["status"]
             else:
-                return False
+                return None
         except (ValueError, KeyError, TypeError):
-            return False
+            return None
 
     def claim_all_drops_from_inventory(self):
         inventory = self.__get_inventory()
@@ -1250,6 +1378,7 @@ class Twitch(object):
         campaigns_update = 0
         campaigns = []
         known_ids = set()
+        active_campaigns = []
         while self.running:
             try:
                 # Get update from dashboard each 60minutes
@@ -1292,6 +1421,9 @@ class Twitch(object):
 
                 # Divide et impera :)
                 campaigns = self.__sync_campaigns(campaigns)
+
+                self.campaigns = campaigns
+                self.dashboard = active_campaigns or None
 
                 # Claim now: the next drop may start only after this one
                 if any(

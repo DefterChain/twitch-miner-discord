@@ -51,6 +51,8 @@ Your notifications will be posted here, without pings, and you can use all the c
 `/streamer list` - Your streamers, who is live and your points
 `/watching` - The streams being watched right now
 `/focus set` - Watch only one streamer while they're live, for example for a drop. `/focus off` to stop
+`/mode` - Get drops from your streamers, or from any stream of your games
+`/games add`, `remove`, `list` - The games for the games mode
 `/drops` - Your drops in progress, and which ones are going up
 `/stats` - Points earned today, in 7 days and in total
 `/notifications` - Turn the messages in this channel on or off
@@ -74,6 +76,15 @@ REASONS = {
 
 def not_connected():
     return "You haven't connected a Twitch account. Use `/login` first."
+
+
+def bot_games_lines(games) -> str:
+    if not games:
+        return "\nNo games yet, use `/games add`."
+    return "".join(
+        f"\n{index + 1}. **{discord.utils.escape_markdown(name[:60])}**: {discord.utils.escape_markdown(status[:90])}"
+        for index, (name, status) in enumerate(games)
+    )
 
 
 class ConsentView(discord.ui.View):
@@ -589,12 +600,15 @@ class HostedBot(discord.Client):
     def format_watching(data) -> str:
         focus = data["focus"]
         waiting_focus = f"\n:dart: Focus on `{focus}`: waiting for them to go live." if focus else ""
+        games = ""
+        if data["games"]["mode"] == "games":
+            games = "\n\n:video_game: **Games mode**" + bot_games_lines(data["games"]["games"][:5])
         if not data["live"]:
-            return "None of your streamers are live right now." + waiting_focus
+            return "I'm not watching anyone right now." + waiting_focus + games
         if not data["streams"]:
             return (
                 "Your streamers are live, but Twitch isn't counting any stream yet. "
-                "If the miner just started, try again in a couple of minutes."
+                "If the miner just started, try again in a couple of minutes." + games
             )
         message = "**Watching now**"
         for stream in data["streams"]:
@@ -605,6 +619,8 @@ class HostedBot(discord.Client):
             if stream["title"]:
                 message += f"\n{discord.utils.escape_markdown(stream['title'][:150])}"
             message += f"\n{stream['points']:,} points, watched for {stream['minutes']} min"
+            if stream["found"]:
+                message += "\n:mag: Found for your games"
             if name == data["drop_stream"]:
                 message += "\n:gift: Chosen for the drops"
             if stream["drop"]:
@@ -625,7 +641,7 @@ class HostedBot(discord.Client):
             message += f"\n\n:dart: Focus on `{focus}`: the others wait until they go offline."
         else:
             message += waiting_focus
-        return message
+        return message + games
 
     @staticmethod
     def format_drops(drops) -> str:
@@ -971,6 +987,80 @@ class HostedBot(discord.Client):
                     )
 
         self.tree.add_command(group, guild=self.home)
+
+        @self.tree.command(
+            name="mode", description="Get the drops from your streamers, or from any stream of your games", guild=self.home
+        )
+        @app_commands.choices(
+            watch=[
+                app_commands.Choice(name="streamers - only the ones on your list", value="streamers"),
+                app_commands.Choice(name="games - find streams with drops for your games", value="games"),
+            ]
+        )
+        async def mode(interaction: discord.Interaction, watch: str):
+            message = await bot.call(interaction, "mode", watch)
+            if message is not None:
+                await interaction.followup.send(message, ephemeral=True)
+
+        games = app_commands.Group(name="games", description="The games for the games mode")
+
+        @games.command(name="add", description="Add a game, or move it to the top")
+        @app_commands.describe(
+            name="Name of the game on Twitch", position="The top ones come first (default: bottom)"
+        )
+        @app_commands.choices(
+            position=[
+                app_commands.Choice(name="top", value="top"),
+                app_commands.Choice(name="bottom", value="bottom"),
+            ]
+        )
+        async def games_add(interaction: discord.Interaction, name: str, position: str = "bottom"):
+            message = await bot.call(interaction, "game_add", name, position == "top")
+            if message is not None:
+                await interaction.followup.send(message, ephemeral=True)
+
+        @games_add.autocomplete("name")
+        async def games_add_autocomplete(interaction: discord.Interaction, current: str):
+            try:
+                names = await bot.manager.call(interaction.user.id, "game_suggestions")
+            except NotReady:
+                return []
+            return [
+                app_commands.Choice(name=name[:100], value=name[:100])
+                for name in names or []
+                if current.lower() in name.lower()
+            ][:25]
+
+        @games.command(name="remove", description="Remove a game")
+        async def games_remove(interaction: discord.Interaction, name: str):
+            message = await bot.call(interaction, "game_remove", name)
+            if message is not None:
+                await interaction.followup.send(message, ephemeral=True)
+
+        @games_remove.autocomplete("name")
+        async def games_remove_autocomplete(interaction: discord.Interaction, current: str):
+            try:
+                data = await bot.manager.call(interaction.user.id, "game_list")
+            except NotReady:
+                return []
+            return [
+                app_commands.Choice(name=name[:100], value=name[:100])
+                for name, _ in (data or {"games": []})["games"]
+                if current.lower() in name.lower()
+            ][:25]
+
+        @games.command(name="list", description="Show your games and what the bot is doing for each one")
+        async def games_list(interaction: discord.Interaction):
+            data = await bot.call(interaction, "game_list")
+            if data is not None:
+                message = f"**Your games** (mode: {data['mode']})" + bot_games_lines(data["games"])
+                if data["mode"] != "games" and data["games"]:
+                    message = f"**Your games**\nThey are not used now: you're in {data['mode']} mode, change it with `/mode`." + "".join(
+                        f"\n{i + 1}. {discord.utils.escape_markdown(name[:60])}" for i, (name, _) in enumerate(data["games"])
+                    )
+                await interaction.followup.send(message, ephemeral=True)
+
+        self.tree.add_command(games, guild=self.home)
 
         focus = app_commands.Group(
             name="focus", description="Watch only one streamer while they're live, for example for a drop"

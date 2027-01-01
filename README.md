@@ -90,6 +90,8 @@ Only the person who uses a command can see the reply.
 | `/streamer list` | Show the list by priority, who is live and the points |
 | `/watching` | Show the streams being watched right now, and the drops going up |
 | `/drops` | Show the drops in progress with their minutes, and which ones are going up |
+| `/mode` | Choose where the drops come from: the streamers on the list, or any live stream of the chosen games |
+| `/games add`, `/games remove`, `/games list` | The games for the games mode, by priority |
 | `/focus set`, `/focus off` | While that streamer is live, watch only them, for example to get their drops. Then go back to the list |
 | `/stats` | Show the points earned today, in the last 7 days and in total for each streamer |
 | `/notifications` | Turn the notifications on or off: streamers going live or offline, claimed drops and chat mentions |
@@ -111,6 +113,16 @@ Twitch counts two streams at a time for channel points. When more streamers are 
 2. **Watch streaks:** a new stream may be watched first for about 7 minutes to get the bonus
 3. **The list,** from the top
 
+### Games mode
+With `/mode`, each person can get the drops by game instead of by streamer:
+
+1. They add their games with `/games add`.
+2. The bot looks for a live stream with the drops enabled for the first game, and watches it until the drops are claimed. If that stream ends, or nothing goes up for 15 minutes, it finds another one.
+3. When a game has no more drops to earn, it continues with the next one. It keeps checking for new drops.
+
+The streams found are temporary: they aren't added to the list, the bot doesn't join their chat, and there are no notifications about them. The account can appear among their viewers. The other place is still used for the points of the list.
+
+### Focus
 With `/focus set`, that streamer comes before everything else: while they're live, the bot watches only them.
 
 The bot checks this all the time, so a streamer at the top of the list takes the place of a lower one when they go live.

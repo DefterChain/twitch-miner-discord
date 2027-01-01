@@ -468,7 +468,11 @@ class TwitchChannelPointsMiner:
     def active_streamers(self) -> list:
         """The streamers sorted by priority, without the removed ones"""
         return sorted(
-            [streamer for streamer in self.streamers if streamer.removed is False],
+            [
+                streamer
+                for streamer in self.streamers
+                if streamer.removed is False and streamer.temporary is False
+            ],
             key=lambda streamer: streamer.order,
         )
 
@@ -494,6 +498,9 @@ class TwitchChannelPointsMiner:
                 streamer.order = order
                 message = f"Moved `{username}` to the top."
             else:
+                for temporary in self.streamers:
+                    if temporary.temporary is True and temporary.username == username:
+                        temporary.remove()
                 try:
                     streamer = self.__load_streamer(username)
                 except StreamerDoesNotExistException:
@@ -558,6 +565,46 @@ class TwitchChannelPointsMiner:
                 username,
                 username in self.configured_streamers,
             )
+
+    def start_drops(self):
+        with self.streamers_lock:
+            if self.sync_campaigns_thread is None:
+                self.__start_sync_campaigns()
+
+    def add_temporary(self, username: str, channel_id: str):
+        """A stream used only for the drops, None if it can't be loaded"""
+        streamer = Streamer(
+            username,
+            settings=StreamerSettings(
+                make_predictions=False,
+                follow_raid=False,
+                claim_drops=True,
+                claim_moments=False,
+                watch_streak=False,
+                community_goals=False,
+                chat=ChatPresence.NEVER,
+            ),
+        )
+        streamer.settings.default()
+        streamer.settings.bet = set_default_settings(
+            streamer.settings.bet, Settings.streamer_settings.bet
+        )
+        streamer.channel_id = channel_id
+        streamer.temporary = True
+        try:
+            self.twitch.load_channel_points_context(streamer)
+        except Exception as e:  # It may have no channel points
+            logger.debug(f"No channel points for {username}: {type(e).__name__} {e}")
+        try:
+            self.twitch.check_streamer_online(streamer)
+        except Exception as e:
+            logger.debug(f"Can't check {username}: {type(e).__name__} {e}")
+            return None
+        with self.streamers_lock:
+            # Same index on both lists, used by the final report
+            self.original_streamers.append(streamer.channel_points)
+            self.streamers.append(streamer)
+        return streamer
 
     def set_focus(self, name: str) -> str:
         """While this streamer is live, watch only this one. None to stop"""
